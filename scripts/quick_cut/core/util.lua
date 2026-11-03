@@ -201,9 +201,42 @@ function M.ensure_output_directory(path)
 end
 
 local cleaned_workdirs = {}
+local workdirs_used = {}
 local function stale_candidate(name)
     return name:match("%.progress$") or name:match("%.part%.[^%.]+$")
         or name:match("%.concat%.txt$") or name:match("%.merge%.%d+%.[^%.]+$")
+end
+
+-- 任务收尾后，若工作目录已空则删除：即用即走的用户不该在每个输出目录留下空 .quickcut。
+-- 非空（如失败诊断还在）时不动；多开 mpv 时"只删空目录 + 需要时按需重建"是安全的。
+local function remove_dir_if_empty(path)
+    local entries = utils.readdir(path)
+    if not entries then return true end          -- 目录不存在：视为已清理
+    for _ in pairs(entries) do return false end  -- 非空：里面还有文件（如失败诊断），保留
+    -- Windows 的 os.remove 走 _unlink，删目录必然失败：先探平台，别每次都白试一次再拉起
+    -- PowerShell（一次注定失败的 syscall + 一次 subprocess 往返）。
+    local res
+    if package.config:sub(1,1) == "\\" then
+        -- Directory.Delete(path, false) 只删空目录，非空会抛错，双保险
+        local escaped = tostring(path):gsub("'", "''")
+        res = mp.command_native({name="subprocess",playback_only=false,capture_stderr=true,
+            args={"powershell","-NoProfile","-Command","[System.IO.Directory]::Delete('"..escaped.."',$false)"}})
+    elseif os.remove(path) then
+        return true                                -- POSIX：os.remove 可删空目录
+    end
+    local gone = utils.file_info(path) == nil
+    if not gone and res and res.status ~= 0 then
+        msg.warn("quick_cut: cannot remove empty work dir: " .. tostring(path))
+    end
+    return gone
+end
+
+function M.cleanup_empty_workdirs()
+    local opts = deps.opts or {}
+    if opts.cleanup_empty_workdir == false then return end
+    for path in pairs(workdirs_used) do
+        if remove_dir_if_empty(path) then workdirs_used[path] = nil end
+    end
 end
 
 function M.cleanup_stale_workdir(path)
@@ -217,6 +250,9 @@ function M.cleanup_stale_workdir(path)
     end
     cleaned_workdirs[path] = true
     local now, max_age = os.time(), (tonumber(opts.stale_task_days) or 7) * 86400
+    -- failure-* 过去永不回收，排查完就成了永久垃圾。它比中间文件值钱，
+    -- 所以用自己的保留期（failure_keep_days），默认与 stale_task_days 同值。
+    local fail_age = (tonumber(opts.failure_keep_days) or 7) * 86400
     for _, name in ipairs(names) do
         if stale_candidate(name) and not name:match("^failure%-") then
             local full = utils.join_path(path, name); local info = utils.file_info(full)
@@ -225,13 +261,54 @@ function M.cleanup_stale_workdir(path)
                 local ok, err = os.remove(full)
                 if not ok then msg.warn("stale cleanup failed: " .. tostring(full) .. "; " .. tostring(err)) end
             end
+        elseif name:match("^failure%-") and name:match("%.txt$") then
+            local info = utils.file_info(utils.join_path(path, name))
+            local mtime = info and tonumber(info.mtime)
+            if mtime and now - mtime > fail_age then
+                local full = utils.join_path(path, name)
+                local ok, err = os.remove(full)
+                if not ok then msg.warn("diagnostic cleanup failed: " .. tostring(full) .. "; " .. tostring(err)) end
+            end
         end
     end
 end
 
+-- custom 路径来自 conf：它可能带 %APPDATA% 之类的环境变量、也可能是 ~ 写法，
+-- 一律先展开再落地，否则会把 "%APPDATA%" 当成字面量目录名建出来。
+local function expand_home(path)
+    if type(path) ~= "string" then return nil end
+    path = path:gsub("^%s+", ""):gsub("%s+$", "")
+    if path == "" then return nil end
+    path = path:gsub("^~", os.getenv("HOME") or os.getenv("USERPROFILE") or "~")
+    path = path:gsub("%%([%w_]+)%%", function(k) return os.getenv(k) or ("%" .. k .. "%") end)
+    path = path:gsub("%$(%w+)", function(k) return os.getenv(k) or ("$" .. k) end)
+    return path
+end
+
+-- 工作目录挂在哪个目录下由 diagnostic_location 决定：
+--   output → 输出目录/.quickcut（默认，与成片同盘，收尾 commit_output 是一次 rename）
+--   custom → quickcut_work_dir 指定的固定目录（跨盘时提交退化为复制，见 commit_output）
+--   off    → 直接写输出目录（不建工作目录）
+function M.work_base(output_dir)
+    local opts = deps.opts or {}
+    if opts.diagnostic_location == "custom" then
+        local custom = expand_home(opts.quickcut_work_dir)
+        if not custom then
+            msg.warn("quick_cut: diagnostic_location=custom 但 quickcut_work_dir 为空，回落到输出目录")
+            return output_dir
+        end
+        return custom
+    end
+    return output_dir
+end
+
 function M.work_directory(output_dir)
-    local path = utils.join_path(output_dir, ".quickcut")
-    if M.ensure_directory_quiet(path) then M.cleanup_stale_workdir(path); return path end
+    local path = utils.join_path(M.work_base(output_dir), ".quickcut")
+    if M.ensure_directory_quiet(path) then
+        workdirs_used[path] = true
+        M.cleanup_stale_workdir(path)
+        return path
+    end
     msg.warn("quick_cut: cannot create work dir '" .. tostring(path) .. "'; writing temp/diagnostic files into the output dir")
     return output_dir
 end
@@ -296,10 +373,35 @@ function M.commit_output(temp_path, final_path)
     if utils.file_info(final_path) then return false, "exists" end
     local ok, err = os.rename(temp_path, final_path)
     if not ok then
-        M.log_error("无法提交输出文件：" .. tostring(err))
-        return false, tostring(err)
+        -- 自定义工作目录可能落在别的盘上，跨卷 rename 必然失败（EXDEV）。
+        -- 此时退化为"复制 → 删源"：成片还在工作目录里时不能先删，顺序不能反。
+        local copied, cerr = M.copy_file(temp_path, final_path)
+        if not copied then
+            M.log_error("无法提交输出文件：" .. tostring(err) .. "；复制回退也失败：" .. tostring(cerr))
+            return false, tostring(err)
+        end
+        M.remove_file(temp_path)
     end
     return true
+end
+
+-- 跨盘提交的回退路径。Lua 没有二进制文件复制原语，ffmpeg 也不行——
+-- data 复用器没有 demuxer，喂普通文件会报 invalid data（实测 status=-3）。
+-- 所以按平台用系统的复制命令；两者都带上"目标已存在则失败"的语义，避免覆盖别人的文件。
+function M.copy_file(from, to)
+    local res
+    local function norm(s) return tostring(s):gsub("/", "\\") end
+    if package.config:sub(1,1) == "\\" then
+        -- copy /-y 会在目标已存在时停下来问，配 /y 直接覆盖 => 这里先自己判存在
+        if utils.file_info(to) then return false, "exists" end
+        res = mp.command_native({name="subprocess", playback_only=false, capture_stderr=true,
+            args={"cmd","/c","copy","/y", norm(from), norm(to)}})
+    else
+        if utils.file_info(to) then return false, "exists" end
+        res = mp.command_native({name="subprocess", playback_only=false, capture_stderr=true,
+            args={"cp","-p","--", from, to}})
+    end
+    return (res and res.status == 0 and utils.file_info(to) ~= nil), res and res.stderr
 end
 
 -- 原子替换（Windows 上 os.rename 不能覆盖已存在文件）：旧文件先改名为 .bak，
@@ -314,6 +416,11 @@ function M.replace_file(temp_path, final_path)
         if not ok then return false, "backup: " .. tostring(err) end
     end
     local ok, err = os.rename(temp_path, final_path)
+    if not ok then
+        -- 同 commit_output：工作目录跨盘时 rename 会失败，复制回退一次
+        ok = M.copy_file(temp_path, final_path)
+        if ok then M.remove_file(temp_path) else err = err or "copy failed" end
+    end
     if not ok then
         if had_old then
             local restored, rerr = os.rename(bak, final_path)

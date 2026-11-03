@@ -10,7 +10,7 @@ local U = require "util"
 
 local M = {}
 
-M.VERSION = "1.1"
+M.VERSION = "1.2"
 
 M.EXPORT_PRESETS = {
 original = {label = "preset.original", from_source = true},
@@ -425,6 +425,9 @@ M.opts = {
     diagnostic_location = "output",
     cleanup_stale_tasks = true,
     stale_task_days = 7,
+    cleanup_empty_workdir = true,
+    quickcut_work_dir = "",
+    failure_keep_days = 7,
     resume_session = true,
     waveform = false,
     merge_validation = "basic",
@@ -1103,9 +1106,17 @@ local function init_theme()
     opts.timeline_drag_pause=M.parse_bool(opts.timeline_drag_pause,true)
     opts.timeline_drag_resume=M.parse_bool(opts.timeline_drag_resume,true)
     opts.diagnostic_location = tostring(opts.diagnostic_location or "output"):lower()
-    if opts.diagnostic_location ~= "output" and opts.diagnostic_location ~= "off" then opts.diagnostic_location = "output" end
+    if opts.diagnostic_location ~= "output" and opts.diagnostic_location ~= "off"
+        and opts.diagnostic_location ~= "custom" then opts.diagnostic_location = "output" end
     opts.cleanup_stale_tasks = M.parse_bool(opts.cleanup_stale_tasks, true)
     opts.stale_task_days = math.floor(clamped_number(opts.stale_task_days, 7, 1, 365))
+    opts.cleanup_empty_workdir = M.parse_bool(opts.cleanup_empty_workdir, true)
+    opts.quickcut_work_dir = tostring(opts.quickcut_work_dir or "")
+    if opts.quickcut_work_dir == "" and opts.diagnostic_location == "custom" then
+        -- custom 却没给路径 = 配置半成品：回落到输出目录，别让导出因为一处笔误找不到工作目录
+        opts.diagnostic_location = "output"
+    end
+    opts.failure_keep_days = math.floor(clamped_number(opts.failure_keep_days, 7, 0, 365))
     opts.resume_session = M.parse_bool(opts.resume_session, true)
     opts.waveform = M.parse_bool(opts.waveform, false)
     opts.merge_validation = tostring(opts.merge_validation or "basic"):lower()

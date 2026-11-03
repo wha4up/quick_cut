@@ -41,6 +41,7 @@ Every **keyboard** key can be changed in `script-opts/quick_cut.conf` (`key_*` /
 - `h` collapses or summons it manually; manual collapse and automatic hiding are independent, so a collapsed toolbar will not reappear on intersection;
 - The main panel and timeline are hidden while crop editing is active and come back with `h` too;
 - The size label sits centred between the window top and the crop rectangle's top edge, so it never collides with the rectangle or its handles.
+- The "Size" button accepts `W*H` (e.g. `1920*1080`), width only as `1920`, or height only as `1080h`. The missing side is derived from the **chosen ratio** (or the current crop box when no ratio is locked).
 
 ## Export confirmation panel
 

@@ -2,7 +2,7 @@
 
 [Back to README](../README.en.md)
 
-UI icons, export speed, audio compatibility, progress memory, undo scope, why speed / rotation / filters set in the player never reach the exported file, what still works without ffmpeg, and which speed values export accepts — the questions that come up most.
+UI icons, export speed, audio compatibility, progress memory, undo scope, why speed / rotation / filters set in the player never reach the exported file, what still works without ffmpeg, which speed values export accepts — the questions that come up most.
 
 ---
 
@@ -20,6 +20,20 @@ For stable icons, do one of two things: copy `scripts/quick_cut/fonts/Quickcut_i
 ### Export got slower?
 
 **Usually because re-encoding kicked in.** Fast copy (stream copy) normally completes in a second or two when you only change the in/out points and add no filters; adjusting encoding parameters, enabling crop / filters, or a target container that cannot hold the source codecs all switch to re-encoding automatically.
+
+---
+
+### Why did the `.quickcut` folder disappear from my output directory?
+
+**That is the default since 1.2.** When a task finishes and the work directory is already empty — the normal case for one-off cuts — the script deletes it so every output directory is not left with an empty folder. A directory still holding failure diagnostics or progress leftovers is never removed.
+
+If a sync client or file watcher needs that directory to persist, set `cleanup_empty_workdir=no` in `script-opts/quick_cut.conf`. Versions 1.1 and earlier never deleted it.
+
+### Can I stop the script from creating a `.quickcut` folder at all?
+
+Set `diagnostic_location=off` in `script-opts/quick_cut.conf`. The script then never creates that subdirectory and never writes failure diagnostics.
+
+Note that intermediate files an export genuinely needs (merged segment parts, concat lists) still have to touch the disk; with this setting they are written directly into the output directory and removed once the export succeeds. If you want them elsewhere without cluttering the output directory, set `diagnostic_location=custom` and point `quickcut_work_dir` at a directory of your choice.
 
 ---
 

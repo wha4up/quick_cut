@@ -323,8 +323,10 @@ function M.set_size(w, h)
     w, h = tonumber(w), tonumber(h)
     local derived = not (w and h)
     if derived then
+        -- 只给一边时缺省的那一边按「所选比例」算（与比例按钮一致）；没选比例才退回当前裁框/源画面。
+        -- ?*1080 在 9:16 下要得到 608x1080，若取源画面比例会算成 1920x1080，把锁定比例也一起跑掉
         local ratio = lock_ratio()
-        if not ratio and cur and cur.h > 0 then ratio = cur.w / cur.h end
+        if not ratio then ratio = (cur and cur.h > 0 and cur.w / cur.h) or (source_w / source_h) end
         if not ratio then show_hint(L("hint.crop_size_need_both"),4,"error"); return nil end
         if w then h = w / ratio elseif h then w = h * ratio else show_hint(L("hint.crop_size_bad"),4,"error"); return nil end
     end
@@ -501,9 +503,9 @@ function M.enter_editor()
     st.modal,st.confirm_action=false,nil
     st.crop_editing=true; st.accurate_mode=true
     -- 每次进入裁剪都从"自动"开始：否则上次手动收起过，这次进来工具条会一直是收起的
-    st.crop_panel_hidden, st.crop_panel_pinned = false, false
+    st.crop_panel_user_hidden = false
+    st.crop_panel_user_shown = false
     st.hud_hidden=true
-    st.crop_panel_hidden=false
     if st.in_studio and deps.install_crop_bindings then deps.install_crop_bindings() end
     request_render(true)
     sync_segment_loop()

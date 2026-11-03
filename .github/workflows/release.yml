@@ -3,7 +3,7 @@ name: release
 # 推送 main 即发布，版本、包名、tag、正文全部由本次推送决定，无需手工打 tag 或打包：
 #   · 版本取 scripts/quick_cut/core/config.lua 的 M.VERSION
 #   · 包内容取 .github/package-files.txt（本地 coding/package_release.ps1 共用同一份清单）
-#   · tag v<版本> 不存在 → 新建 release：标题 QUICK CUT V<版本>（与 v1.0 的 QUICK CUT V1.0 一致），
+#   · tag v<版本> 不存在 → 新建 release：标题 Quick Cut V<版本>（首字母大写，如 Quick Cut V1.1），
 #     正文取本次提交说明，
 #     末尾追加 CI 现场算出的大小与 SHA-256（正文与附件因此始终一致）
 #   · tag v<版本> 已存在 → 只构建与自检，不覆盖已发布的正文与附件
@@ -127,7 +127,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: QUICK CUT V${{ steps.ver.outputs.version }}
+          name: Quick Cut V${{ steps.ver.outputs.version }}
           body_path: release-body-full.md
           files: quick_cut_v*.7z
           fail_on_unmatched_files: true
@@ -137,7 +137,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: QUICK CUT V${{ steps.ver.outputs.version }}
+          name: Quick Cut V${{ steps.ver.outputs.version }}
           generate_release_notes: true
           files: quick_cut_v*.7z
           fail_on_unmatched_files: true

@@ -83,7 +83,7 @@ local state = {
     start_time = nil, end_time = nil, segments = {}, next_id = 1,
     accurate_mode = false, in_studio = false, modal = false,
     segment_scroll = 0, active_handle = "start", selected_segment_id = nil,
-    crop_editing = false, crop_panel_hidden = false, crop_panel_pinned = false,
+    crop_editing = false, crop_panel_user_hidden = false, crop_panel_user_shown = false,
     editing_id = nil, manual_order = false,
     crop_ratio_lock = nil,
     optimize_goal = nil,
@@ -1586,6 +1586,9 @@ local function get_frame_duration()
 end
 
 local function timeline_handle_at_x(x,duration)
+    -- 草稿入/出点只属于编辑态：state.start_time/end_time 在非编辑态仍是老片段的边界值，
+    -- 用它去找手柄就会在时间轴上切出两个看不见的抓取点，按住即改片段的入/出点
+    if not state.editing_id then return nil end
     return Editor.find_handle(x,duration,timeline_bounds,{start_time=state.start_time,end_time=state.end_time},opts.timeline_handle_hit_radius,state.active_handle)
 end
 local function select_timeline_handle(handle)
@@ -1839,8 +1842,10 @@ local function timeline_mouse_event(event)
         timeline_drag.last_seek=0
         timeline_drag.history_saved=false
         local duration=mp.get_property_number("duration",0)
+        -- 片段入出点只能在编辑态改：那时命中"正在编辑的这一段"的边界；其余情况一律按拖播放头处理，
+        -- 否则非编辑态贴着任一片段边界按下，松手就把播放头 seek 到边界、拖一下还改了别人的入点
         local edge=segment_boundary_at_x(p.x,duration)
-        if state.editing_id then edge = nil end
+        if not state.editing_id or (edge and edge.seg.id ~= state.editing_id) then edge = nil end
         timeline_drag.seg=edge and edge.seg or nil
         timeline_drag.handle=edge and edge.handle or timeline_handle_at_x(p.x,duration)
         timeline_drag.kind=edge and "segment" or (timeline_drag.handle and "handle" or "scrub")
@@ -1872,7 +1877,9 @@ local function timeline_mouse_event(event)
             local value=state[key]
             if value then mp.commandv("seek",value,"absolute+exact") end
             show_hint(handle=="end" and L("hint.out_moved") or L("hint.in_moved"),1,"success")
-        elseif not was_active and mouse_click then
+        elseif not was_active and mouse_click and timeline_drag.kind=="scrub" then
+            -- kind 在 down 时已固化：按在片段边界/手柄上只是没拖动，不能当作点了时间轴，
+            -- 否则 mouse_click 会 select_timeline_handle 并把播放头 seek 到入/出点
             local ok,err=pcall(mouse_click)
             if not ok then msg.error("quick_cut timeline click failed: "..tostring(err)) end
         end
@@ -1908,7 +1915,7 @@ mouse_click=function(outside)
     if not state.modal and p.x>=timeline_bounds.x1 and p.x<=timeline_bounds.x2 and p.y>=timeline_bounds.y1 and p.y<=timeline_bounds.y2 then
         local duration=mp.get_property_number("duration",0)
         if duration>0 then
-            local handle=timeline_handle_at_x(p.x,duration)
+            local handle=timeline_handle_at_x(p.x,duration)   -- 非编辑态恒为 nil，见该函数注释
             if handle and select_timeline_handle(handle) then return end
             local clicked_time=timeline_time_from_x(p.x,duration)
             local candidates=Editor.find_segments_at_time(state.segments,clicked_time)
@@ -2727,7 +2734,11 @@ local function parse_crop_size(text)
     s = s:gsub("×", "x"):gsub("[xX%*]", "x")
     local a, b = s:match("^(%d+)x(%d+)$")
     if a then return tonumber(a), tonumber(b) end
-    local only_h = s:match("^[x](%d+)$") or s:match("^(%d+)[hH]$")
+    -- 单边尺寸有三种写法，缺的一边按所选比例算：
+    --   1920      → 只给宽（裸数字即宽度）
+    --   1080h     → 只给高
+    --   1920*1080 → 两边都给
+    local only_h = s:match("^(%d+)[hH]$")
     if only_h then return nil, tonumber(only_h) end
     local n = s:match("^(%d+)$")
     if n then return tonumber(n), nil end
@@ -2915,10 +2926,17 @@ local function crop_action(action)
     elseif action=="larger-fast" then Crop.resize(1,true)
     elseif action=="center" then Crop.align("center")
     elseif action=="hud" then
-        if state.crop_panel_hidden then
-            state.crop_panel_hidden, state.crop_panel_pinned = false, true
+        -- h 是"亮出来 / 收起来"的开关，方向取当前真实可见性，不是无脑取反标志位：
+        -- 裁框把工具条挤掉时标志位仍是 false，取反就先把"隐藏"又写一遍，得按两次才有反应。
+        -- 方向定下来后记住的是用户选择（user_shown/user_hidden），遮挡不再能否决它。
+        local osd = mp.get_property_native("osd-dimensions") or {}
+        -- 判据放在 ui.lua（宽度、底边、与裁框相交都在那儿算）。这里只取结果，不另算一套几何。
+        -- 裁框矩形现算：上一帧的几何在进裁剪台首帧、deck 刚切换时都是旧的，按它判会反过来。
+        local frame = ui.crop_frame_rect({crop_rect=Crop.rect, crop_to_screen_rect=Crop.crop_to_screen_rect}, state)
+        if ui.crop_bar_visible(opts, state, osd.w or 0, osd.h or 0, frame) then
+            state.crop_panel_user_hidden, state.crop_panel_user_shown = true, false
         else
-            state.crop_panel_hidden, state.crop_panel_pinned = true, false
+            state.crop_panel_user_hidden, state.crop_panel_user_shown = false, true
         end
         request_render(true)
     elseif action=="help" then

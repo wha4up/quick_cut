@@ -37,7 +37,7 @@
 ## A good fit, and not
 
 - **Good for**: trimming, cropping and gathering material; GIFs / animated images for chats and posts; stream-copy exports that only move in and out points; lightweight setups, portable drives, or machines where you would rather not install another big program.
-- **Not intended for**: multi-track editing, colour grading, effects or subtitle burn-in; complex timeline editing or keyframe animation; batch or productionised editing pipelines. Use a dedicated editor for those.
+- **Not intended for**: multi-track editing, colour grading, effects or subtitle burn-in; complex timeline editing, or keyframe animation (easing curves, size or opacity animation); batch or productionised editing pipelines. Use a dedicated editor for those.
 
 ---
 

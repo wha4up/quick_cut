@@ -775,6 +775,10 @@ local function finish_job(title, body, success)
     job.finish_ok = success and true or nil
     job.finished_at = success and mp.get_time() or nil
     request_render(true)
+    -- 收尾后清点工作目录：.quickcut 已空（即用即走的常态）就把目录本身删掉。
+    -- 延迟 2.5s 是为了让 .progress 等 remove_file_later(1s) 的延迟删除先落地，否则目录非空删不掉；
+    -- 失败诊断在里面时目录非空，自然保留。
+    mp.add_timeout(2.5, function() U.cleanup_empty_workdirs() end)
     U.notify(title, tostring(body or ""))
 end
 
@@ -2680,6 +2684,8 @@ function M.shutdown_cleanup()
     for _,path in ipairs(job.work_files or {}) do U.remove_file(path) end
     if job.concat_list then U.remove_file(job.concat_list) end
     if progress_file then U.remove_file(progress_file) end
+    -- 退出前再清一次：覆盖"导完立刻关 mpv"导致收尾定时器没机会执行的场景
+    U.cleanup_empty_workdirs()
 end
 
 return M

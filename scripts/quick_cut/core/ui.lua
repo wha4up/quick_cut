@@ -686,6 +686,56 @@ function UI.crop_panel_height(s)
         + math.floor(CROP_PANEL.pad_y * s) * 2
 end
 
+local function crop_bar_width(s)
+    local rw=math.floor(CROP_PANEL.ratio_w*s)
+    local mg=math.floor(CROP_PANEL.gap*s)
+    local padx=math.floor(CROP_PANEL.pad_x*s)
+    local gmgap=math.max(mg*2,math.floor(10*s*1.5))
+    return rw*10 + mg*9 + gmgap*2 + padx*2
+end
+
+-- 裁框在屏幕上的矩形。h 键与绘制共用这一份：绘制时用本帧算出的值，
+-- 按 h 时按当时的播放状态现算，绝不读上一帧留下的 state.crop_bar_frame——
+-- 那是旧布局的几何，用它会按错方向（进裁剪台首帧、deck 刚切换时都会错）。
+function UI.crop_frame_rect(ctx, state)
+    if not state.crop_editing then return nil end
+    local cr0 = ctx and ctx.crop_rect and ctx.crop_rect()
+    local r0 = cr0 and ctx.crop_to_screen_rect and ctx.crop_to_screen_rect(cr0) or nil
+    if not r0 then return nil end
+    return {x=r0.x1, y=r0.y1, w=r0.x2-r0.x1, h=r0.y2-r0.y1}
+end
+
+-- 工具条"自然该不该显示"：只看几何（裁框是否压住它），不看用户按过什么。
+function UI.crop_bar_unobstructed(opts, state, sw, sh, frame)
+    local s=tonumber(state.ui_scale) or 1
+    local pw=crop_bar_width(s)
+    local edge=math.floor(12*s)
+    if pw > sw-edge*2 then pw=sw-edge*2 end
+    local px=math.max(0,math.floor((sw-pw)/2))
+    local ph=UI.crop_panel_height(s)
+    local py=sh-math.floor((tonumber(opts.deck_margin_bottom) or 8)*s)-ph
+    if frame then
+        local ox=math.min(px+pw,frame.x+frame.w)-math.max(px,frame.x)
+        local oy=math.min(py+ph,frame.y+frame.h)-math.max(py,frame.y)
+        if ox>0 and oy>0 then return false end
+    end
+    return true
+end
+
+-- 裁剪工具条是否该画：唯一判据，绘制与 h 键都读这里。
+-- 遮挡是"被动隐藏"的理由，用户按 h 是"临时 override"：override 不是永久开关，
+-- 一旦几何空出位置、工具条本来就能正常显示，override 就该作废——
+-- 否则用户那次展开会一直粘着，之后再挤住也不肯让位（被动的自动隐藏形同废除）。
+function UI.crop_bar_visible(opts, state, sw, sh, frame)
+    if not state.crop_editing or state.deck_hidden then return false end
+    local unobstructed = UI.crop_bar_unobstructed(opts, state, sw, sh, frame)
+    -- 自然状态已经可见：这次按键的临时 override 完成使命，就地清掉，让被动隐藏重新生效。
+    if unobstructed then state.crop_panel_user_shown = false end
+    if state.crop_panel_user_shown then return true end
+    if state.crop_panel_user_hidden then return false end
+    return unobstructed
+end
+
 local function panel_title(text_width,truncate_chars,label,bw,fs,pad)
     if text_width(label,fs)+pad <= bw then return label end
     return truncate_chars(label,1,false)
@@ -1201,12 +1251,7 @@ function UI:render(ctx)
             or (opts.crop_mode=="aspect" and opts.crop_aspect==id)
     end
 
-    local crop_frame_rect=nil
-    if state.crop_editing then
-        local cr0=ctx.crop_rect and ctx.crop_rect()
-        local r0=cr0 and ctx.crop_to_screen_rect and ctx.crop_to_screen_rect(cr0) or nil
-        if r0 then crop_frame_rect={x=r0.x1,y=r0.y1,w=r0.x2-r0.x1,h=r0.y2-r0.y1} end
-    end
+    local crop_frame_rect=UI.crop_frame_rect(ctx, state)
 
     if state.crop_editing and not deck_visible then
         local btnh=math.floor(CROP_PANEL.row_h*s)
@@ -1260,18 +1305,13 @@ function UI:render(ctx)
         local ph=btnh*2+rowgap+pady*2
         local px=math.max(0,math.floor((w-pw)/2))
         local py=h-math.floor(opts.deck_margin_bottom*s)-ph
-        local auto_hide=false
-        local fr=crop_frame_rect
-        if fr then
-            local ox=math.min(px+pw,fr.x+fr.w)-math.max(px,fr.x)
-            local oy=math.min(py+ph,fr.y+fr.h)-math.max(py,fr.y)
-            if ox>0 and oy>0 then auto_hide=true end
-        end
-        if state.crop_panel_pinned and not auto_hide then state.crop_panel_pinned=false end
-        if state.crop_panel_pinned or (not state.crop_panel_hidden and not auto_hide) then
+        -- 可见性只认 UI.crop_bar_visible：h 键用它决定方向，绘制也用它，两边不能各算一套。
+        -- 传本帧现算的裁框矩形，免得函数内部另算一份几何、和绘制用的对不上。
+        local panel_hidden = not UI.crop_bar_visible(opts, state, w, h, crop_frame_rect)
+        if not panel_hidden then
             local palpha=math.max(.45,(tonumber(theme.opacity.menu) or .88)*.6)
             self:menu_panel(px,py,pw,ph,palpha,math.max(4,math.floor(t.radius_menu*s*.7)),s)
-            local function draw_row(row,y,rowy)
+            local function draw_row(row,y)
                 local x=px+math.floor((pw-row_w(row))/2)
                 for i,e in ipairs(row) do
                     if e.divider then
@@ -1291,7 +1331,7 @@ function UI:render(ctx)
                 local dl=padx+math.floor(dpad/2)
                 rect(px+dl,dy,pw-dl*2,dwid,t.color_group_divider,t.alpha_group_divider,math.floor(dwid/2))
             end
-                draw_row(row2,py+pady+btnh+rowgap)
+            draw_row(row2,py+pady+btnh+rowgap)
         end
     end
 
